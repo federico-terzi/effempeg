@@ -1,212 +1,129 @@
 name: build-ffmpeg
 on:
   push:
+    branches: ['**']
     paths:
-      - effempeg-sys-bindgen/**
+      - FFmpeg
+      - patches/**
       - configure.py
+      - Cargo.toml
+      - Cargo.lock
+      - effempeg/Cargo.toml
+      - effempeg-sys/**
+      - effempeg-sys-bindgen/**
       - .github/workflows/build-ffmpeg.yml
-  # TODO: add filter so that it only runs on master when something relevant changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-windows:
-    name: Build FFMpeg Windows
-    runs-on: windows-latest
-    permissions:
-      contents: write
+  build:
+    name: Build FFmpeg (${{ matrix.configuration }}, ${{ matrix.platform.target }})
+    runs-on: ${{ matrix.platform.runner }}
     strategy:
+      fail-fast: false
       matrix:
-        configuration: ["standard", "libx264"]
-        arch: ["x86_64"]
+        configuration: [standard]
+        platform:
+          - runner: windows-2022
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: 'true'
-      - uses: actions/setup-python@v5
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.10' 
-      # TODO: check if configuration is already there
-      - uses: ilammy/msvc-dev-cmd@v1
-      - uses: msys2/setup-msys2@v2
-        with:
-          path-type: 'inherit'
-      - name: Installing dependencies
-        shell: msys2 {0}
+          python-version: '3.12'
+
+      - name: Set up macOS build
+        if: runner.os == 'macOS'
         run: |
-          pacman -S --noconfirm make mingw-w64-x264
-          which make
-      - name: Preparing configuration
-        shell: "bash"
-        run: |
-          python configure.py ${{ matrix.configuration }} ${{ matrix.arch }}
+          echo "MACOSX_DEPLOYMENT_TARGET=12.6" >> "$GITHUB_ENV"
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            brew install nasm
+          fi
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        if: runner.os == 'Windows'
+        with:
+          path-type: inherit
+          install: make
+
       - name: Configure FFmpeg
-        shell: "bash"
-        run: |
-          export PATH="$(pwd)/vendor:$PATH"
-          echo $PATH
-          which yasm
-
-          cd FFmpeg
-          ls -la
-          pwd
-
-          ../run_configure.sh
-      - name: Build FFmpeg
-        shell: msys2 {0}
-        run: |
-          export PATH="$(pwd)/vendor:$PATH"
-          echo $PATH
-          which yasm
-
-          cd FFmpeg
-          ls -la
-          pwd
-
-          echo "Removing link as it might conflict"
-          rm -Rf /usr/bin/link
-
-          echo "Compiling"
-          /usr/bin/make -j4
-
-          echo "Installing"
-          /usr/bin/make install
-      - name: Package shared libs
-        run: |
-          $configuration = "${{ matrix.configuration }}"
-          $zipName = "${configuration}_sharedlibs_${{ matrix.arch }}-pc-windows-msvc.zip"
-          echo "Creating zip $zipName"
-          Compress-Archive -Path "FFmpeg/SHARED_LIBS" -DestinationPath $zipName
-
-          ls
-      - name: Package includes libs
-        run: |
-          $configuration = "${{ matrix.configuration }}"
-          $zipName = "${configuration}_includes_${{ matrix.arch }}-pc-windows-msvc.zip"
-          echo "Creating zip $zipName"
-          Compress-Archive -Path "FFmpeg/INCLUDES" -DestinationPath $zipName
-
-          ls
-      - name: "Publish libs"
-        uses: softprops/action-gh-release@v2
-        with:
-          files: "*.zip"
-          tag_name: "build"
-          draft: false
-          prerelease: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Build bindgen bindings
-        run: |
-          cargo run -p effempeg-sys-bindgen
-      - name: Prepare bindings
         shell: bash
         run: |
-          # Rename the bindings
-          mv bindings.rs ${{ matrix.configuration }}_bindings_${{ matrix.arch }}-pc-windows-msvc.rs
-      - name: "Publish bindings"
-        uses: softprops/action-gh-release@v2
-        with:
-          files: "*.rs"
-          tag_name: "build"
-          draft: false
-          prerelease: false
-
-  build-macos:
-    name: Build FFMpeg MacOS
-    runs-on: macos-13
-    permissions:
-      contents: write
-    strategy:
-      matrix:
-        configuration: ["standard", "libx264"]
-        arch: ["x86_64", "arm64"]
-    steps:
-      - uses: actions/checkout@v2
-        with:
-          submodules: 'true'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.10' 
-      - name: Set up Homebrew
-        id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@185247228b4c622139b94e77b9b92e977dc8e074
-      - name: Install FFmpeg dependencies
-        run: |
-          brew install nasm x264
-      - name: Preparing configuration
-        run: |
-          python configure.py ${{ matrix.configuration }} ${{matrix.arch}}
-          chmod +x run_configure.sh
-          uname -m
-      - name: Configure FFmpeg
-        shell: "bash"
-        run: |
+          python configure.py ${{ matrix.configuration }} ${{ matrix.platform.arch }}
+          export PATH="$PWD/vendor:$PATH"
           cd FFmpeg
-          ls -la
-          pwd
-
-          ../run_configure.sh
-      - name: Build FFmpeg
+          bash ../run_configure.sh
+      - name: Build Windows libraries
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
         run: |
+          set -e
+          # Put the MSVC linker ahead of the MSYS2 link utility.
+          compiler=$(command -v cl.exe)
+          export PATH="$(dirname "$compiler"):$PWD/vendor:$PATH"
           cd FFmpeg
-          ls -la
-          pwd
-
-          echo "Compiling"
           /usr/bin/make -j4
-
-          echo "Installing"
-          /usr/bin/make install
-      - name: Convert Arch to Rust format
-        id: rustarchconvert
+          /usr/bin/make install-libs install-headers LIBDIR=BUILD_LIBS PKGCONFIGDIR=BUILD_PKG
+      - name: Build macOS libraries
+        if: runner.os == 'macOS'
+        working-directory: FFmpeg
         run: |
-          if [ "${{ matrix.arch }}" == "x86_64" ]; then
-            echo "x86_64"
-            echo "rustarch=x86_64" >> $GITHUB_OUTPUT
-          elif [ "${{ matrix.arch }}" == "arm64" ]; then
-            echo "aarch64"
-            echo "rustarch=aarch64" >> $GITHUB_OUTPUT
-          else
-            echo "Unknown arch"
-            exit 1
-          fi
-      - name: Package shared libs
+          /usr/bin/make -j4
+          /usr/bin/make install-libs install-headers LIBDIR=BUILD_LIBS PKGCONFIGDIR=BUILD_PKG
+      - name: Verify and load macOS libraries
+        if: runner.os == 'macOS'
+        working-directory: FFmpeg
+        shell: bash
         run: |
-          configuration="${{ matrix.configuration }}"
-          zipName="${configuration}_sharedlibs_${{ steps.rustarchconvert.outputs.rustarch }}-apple-darwin.zip"
-          echo "Creating zip $zipName"
-          zip -r $zipName "FFmpeg/SHARED_LIBS"
+          for library in SHARED_LIBS/*.dylib; do
+            arch=$(lipo -archs "$library")
+            minos=$(xcrun vtool -show-build "$library" | awk '$1 == "minos" {print $2}')
+            echo "$library ($arch, macOS $minos)"
+            if [[ "$arch" != "${{ matrix.platform.arch }}" || "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+              echo "::error::$library must target ${{ matrix.platform.arch }} and macOS $MACOSX_DEPLOYMENT_TARGET"
+              exit 1
+            fi
+          done
+          python - <<'PY'
+          import ctypes
+          for name in ("avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"):
+              library = ctypes.CDLL(f"./SHARED_LIBS/lib{name}.dylib")
+              print(name, getattr(library, f"{name}_version")())
+          PY
 
-          ls
-      - name: Package includes libs
+      - name: Generate Rust bindings
+        shell: bash
         run: |
-          configuration="${{ matrix.configuration }}"
-          zipName="${configuration}_includes_${{ steps.rustarchconvert.outputs.rustarch }}-apple-darwin.zip"
-          echo "Creating zip $zipName"
-          zip -r $zipName "FFmpeg/INCLUDES"
-
-          ls
-      - name: "Publish libs"
-        uses: softprops/action-gh-release@v2
+          cargo run --locked -p effempeg-sys-bindgen
+          mv bindings.rs ${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs
+      - name: Package Windows libraries and headers
+        if: runner.os == 'Windows'
+        run: |
+          Compress-Archive -Path FFmpeg/SHARED_LIBS -DestinationPath ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip
+          Compress-Archive -Path FFmpeg/INCLUDES -DestinationPath ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip
+      - name: Package macOS libraries and headers
+        if: runner.os == 'macOS'
+        run: |
+          zip -qr ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip FFmpeg/SHARED_LIBS
+          zip -qr ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip FFmpeg/INCLUDES
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: "*.zip"
-          tag_name: "build"
-          draft: false
-          prerelease: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Build bindgen bindings
-        run: |
-          cargo run -p effempeg-sys-bindgen
-      - name: Prepare bindings
-        run: |
-          # Rename the bindings
-          mv bindings.rs ${{ matrix.configuration }}_bindings_${{ steps.rustarchconvert.outputs.rustarch }}-apple-darwin.rs
-      - name: "Publish bindings"
-        uses: softprops/action-gh-release@v2
-        with:
-          files: "*.rs"
-          tag_name: "build"
-          draft: false
-          prerelease: false
-
-      # - name: Setup tmate session
-      #   if: ${{ failure() }}
-      #   uses: mxschmitt/action-tmate@v3
+          name: ${{ matrix.configuration }}-${{ matrix.platform.target }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip
+            ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip
+            ${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs

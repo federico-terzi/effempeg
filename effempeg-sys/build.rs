@@ -1,36 +1,19 @@
-use std::{io::Cursor, path::PathBuf, process::Command};
-
-fn get_configuration() -> String {
-    if cfg!(feature = "standard") {
-        "standard".to_string()
-    } else if cfg!(feature = "libx264") {
-        "libx264".to_string()
-    } else {
-        println!("falling back to standard mode");
-        "standard".to_string()
-    }
-}
+use std::{io::Cursor, path::PathBuf};
 
 fn output() -> PathBuf {
     PathBuf::from(std::env::var("OUT_DIR").unwrap())
 }
 
+fn get_configuration() -> &'static str {
+    let configurations = [("standard", cfg!(feature = "standard"))];
+    let mut enabled = configurations.iter().filter(|(_, enabled)| *enabled);
+    let name = enabled.next().map(|(name, _)| *name).unwrap_or("standard");
+    assert!(enabled.next().is_none(), "Select only one FFmpeg configuration");
+    name
+}
+
 fn get_target() -> String {
-    if let Some(target) = std::env::var_os("CARGO_BUILD_TARGET") {
-        return target.to_string_lossy().to_string();
-    }
-
-    let output = Command::new("rustc").arg("-vV").output().unwrap();
-    let output = std::str::from_utf8(&output.stdout).unwrap();
-
-    let field = "host: ";
-    let host = output
-        .lines()
-        .find(|l| l.starts_with(field))
-        .map(|l| &l[field.len()..])
-        .unwrap()
-        .to_string();
-    host
+    std::env::var("TARGET").expect("Cargo must provide the target triple")
 }
 
 fn get_shared_libs_url() -> String {
