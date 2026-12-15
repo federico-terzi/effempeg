@@ -1,27 +1,14 @@
-// Given an input file, transcode all video streams into H.264 (using libx264)
+// Given an input file, transcode all video streams into H.264
 // while copying audio and subtitle streams.
 //
-// Invocation:
-//
-//   transcode-x264 <input> <output> [<x264_opts>]
-//
-// <x264_opts> is a comma-delimited list of key=val. default is "preset=medium".
-// See https://ffmpeg.org/ffmpeg-codecs.html#libx264_002c-libx264rgb and
-// https://trac.ffmpeg.org/wiki/Encode/H.264 for available and commonly used
-// options.
-//
-// Examples:
-//
-//   transcode-x264 input.flv output.mp4
-//   transcode-x264 input.mkv output.mkv 'preset=veryslow,crf=18'
+//   transcode-h264 <input> <output> [<encoder_options>]
+// Options are comma-separated key=value pairs for the platform's H.264 encoder.
 
 use std::{collections::HashMap, env, time::Instant};
 
 use effempeg::{
     codec, decoder, encoder, format, frame, media, picture, Dictionary, Packet, Rational,
 };
-
-const DEFAULT_X264_OPTS: &str = "preset=medium";
 
 struct Transcoder {
     ost_index: usize,
@@ -39,7 +26,7 @@ impl Transcoder {
         ist: &format::stream::Stream,
         octx: &mut format::context::Output,
         ost_index: usize,
-        x264_opts: Dictionary,
+        encoder_options: Dictionary,
         enable_logging: bool,
     ) -> Result<Self, effempeg::Error> {
         let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
@@ -57,9 +44,7 @@ impl Transcoder {
         if global_header {
             encoder.set_flags(codec::Flags::GLOBAL_HEADER);
         }
-        let encoder = encoder
-            .open_with(x264_opts)
-            .expect("error opening libx264 encoder with supplied settings");
+        let encoder = encoder.open_with(encoder_options)?;
         ost.set_parameters(encoder.parameters());
         Ok(Self {
             ost_index,
@@ -156,14 +141,10 @@ fn parse_opts<'a>(s: String) -> Option<Dictionary> {
 fn main() {
     let input_file = env::args().nth(1).expect("missing input file");
     let output_file = env::args().nth(2).expect("missing output file");
-    let x264_opts = parse_opts(
-        env::args()
-            .nth(3)
-            .unwrap_or_else(|| DEFAULT_X264_OPTS.to_string()),
-    )
-    .expect("invalid x264 options string");
+    let encoder_options = parse_opts(env::args().nth(3).unwrap_or_default())
+        .expect("invalid encoder options string");
 
-    eprintln!("x264 options: {:?}", &x264_opts);
+    eprintln!("encoder options: {:?}", &encoder_options);
 
     effempeg::init().unwrap();
 
@@ -200,7 +181,7 @@ fn main() {
                     &ist,
                     &mut octx,
                     ost_index as _,
-                    x264_opts.clone(),
+                    encoder_options.clone(),
                     Some(ist_index) == best_video_stream_index,
                 )
                 .unwrap(),

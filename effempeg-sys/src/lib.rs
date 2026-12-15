@@ -9,7 +9,7 @@
 
 extern crate libc;
 
-include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+include!(concat!(env!("OUT_DIR"), "/native/bindings.rs"));
 
 #[macro_use]
 mod avutil;

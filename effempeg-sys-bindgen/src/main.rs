@@ -284,6 +284,13 @@ fn main() {
     //     builder = builder.header(hwcontext_drm_header);
     // }
 
+    // Earlier Mac bindings were generated on Intel for both architectures.
+    // Keep the logging callback's public *mut __va_list_tag spelling on
+    // native Apple Silicon, where Darwin defines va_list as char *.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        builder = builder.raw_line("pub type __va_list_tag = libc::c_char;");
+    }
+
     // Finish the builder and generate the bindings.
     let bindings = builder
         .generate()

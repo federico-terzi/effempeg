@@ -1,6 +1,6 @@
 [package]
 name    = "effempeg"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 
 authors = ["meh. <meh@schizofreni.co>"]
@@ -10,14 +10,13 @@ license = "WTFPL"
 default = ["standard"]
 
 standard = ["effempeg-sys/standard"]
-libx264 = ["effempeg-sys/libx264"]
 
 [dependencies]
 libc      = "0.2"
 bitflags  = "1.0"
 thiserror = "1"
 vsprintf = "2"
-effempeg-sys={path="../effempeg-sys"}
+effempeg-sys = { path = "../effempeg-sys", default-features = false }
 
 [dependencies.log]
 version = "0.4"

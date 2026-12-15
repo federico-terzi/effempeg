@@ -1,0 +1,23 @@
+avcodec/mf_utils: balance Media Foundation shutdown after failed opens
+
+ff_instantiate_mf() already unwinds COM and MF on failure. The MF encoder
+opts into FF_CODEC_CAP_INIT_CLEANUP, so its close callback also runs on
+those failures. Only a live transform transfers cleanup to ff_free_mf().
+
+diff --git a/libavcodec/mf_utils.c b/libavcodec/mf_utils.c
+--- a/libavcodec/mf_utils.c
++++ b/libavcodec/mf_utils.c
+@@ -641,9 +641,11 @@
+ }
+
+ void ff_free_mf(MFFunctions *f, IMFTransform **mft)
+ {
+-    if (*mft)
+-        IMFTransform_Release(*mft);
++    if (!*mft)
++        return;
++
++    IMFTransform_Release(*mft);
+     *mft = NULL;
+     uninit_com_mf(f);
+ }

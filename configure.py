@@ -1,5 +1,5 @@
 import platform
-import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -53,72 +53,32 @@ STANDARD_ARGS = [
   "--enable-swscale",
 ]
 
-LIBX264_ARGS = STANDARD_ARGS + [
-  "--enable-libx264",
-]
-
 CONFIGURATIONS = {
   "standard": STANDARD_ARGS,
-  "libx264": LIBX264_ARGS,
 }
 
-FFMPEG_CONFIGURE_PATH = Path("FFmpeg/configure")
 
+def apply_windows_patches():
+  patch = Path("patches/ffmpeg/0001-mf-balance-shutdown.patch").resolve()
+  git_apply = ["git", "-C", "FFmpeg", "apply"]
+  # A local rebuild can reuse a previously patched submodule.
+  if subprocess.run(git_apply + ["--reverse", "--check", patch], stderr=subprocess.PIPE).returncode == 0:
+    return
 
-def patch_libx264_license():
-  """Remove libx264 from the GPL list and keep it in the generic library list."""
-  configure_path = FFMPEG_CONFIGURE_PATH
-  if not configure_path.exists():
-    raise FileNotFoundError(f"Missing configure script at {configure_path}")
-
-  content = configure_path.read_text()
-
-  gpl_match = re.search(r'(EXTERNAL_LIBRARY_GPL_LIST="\n)(?P<entries>(?:    .*\n)+?)(")', content)
-  if not gpl_match:
-    raise RuntimeError("Could not locate EXTERNAL_LIBRARY_GPL_LIST in configure")
-
-  gpl_entries = gpl_match.group("entries").splitlines()
-  gpl_entries_no_x264 = [line for line in gpl_entries if line.strip() != "libx264"]
-
-  patched = content
-  if gpl_entries_no_x264 != gpl_entries:
-    new_gpl_entries = "\n".join(gpl_entries_no_x264) + "\n"
-    patched = (
-      patched[:gpl_match.start("entries")] +
-      new_gpl_entries +
-      patched[gpl_match.end("entries"):]
-    )
-
-  # Ensure libx264 is still present in the full external library list.
-  external_match = re.search(r'(EXTERNAL_LIBRARY_LIST="\n)(?P<entries>(?:    .*\n)+?)(")', patched)
-  if not external_match:
-    raise RuntimeError("Could not locate EXTERNAL_LIBRARY_LIST in configure")
-
-  external_entries = external_match.group("entries").splitlines()
-  if not any(line.strip() == "libx264" for line in external_entries):
-    insert_at = next((i for i, line in enumerate(external_entries) if line.strip() == "libxevd"), len(external_entries))
-    external_entries.insert(insert_at, "    libx264")
-    new_external_entries = "\n".join(external_entries) + "\n"
-    patched = (
-      patched[:external_match.start("entries")] +
-      new_external_entries +
-      patched[external_match.end("entries"):]
-    )
-
-  if patched != content:
-    configure_path.write_text(patched)
-    print("Patched FFmpeg/configure to treat libx264 as non-GPL.")
+  subprocess.run(git_apply + ["--check", "--index", patch], check=True)
+  subprocess.run(git_apply + [patch], check=True)
 
 
 def build():
   if len(sys.argv) != 3:
     raise ValueError("Invalid number of arguments, expected 2: configuration arch")
 
-  arch = sys.argv[2]
+  configuration, arch = sys.argv[1:]
+  if configuration not in CONFIGURATIONS:
+    raise ValueError(f"Invalid configuration: {configuration}")
 
   args = []
 
-  # If windows, prepend windows args
   if platform.system() == "Windows":
     print("Windows detected")
     args += WINDOWS_ARGS
@@ -126,6 +86,7 @@ def build():
       args += WINDOWS_X86_64_ARGS
     else:
       raise ValueError(f"Invalid arch: {arch}")
+    apply_windows_patches()
 
   elif platform.system() == "Darwin":
     print("MacOS detected")
@@ -137,19 +98,13 @@ def build():
     else:
       raise ValueError(f"Invalid arch: {arch}")
 
-  configuration = sys.argv[1]
-  if configuration not in CONFIGURATIONS:
-    raise ValueError(f"Invalid configuration: {configuration}")
-
-  if configuration == "libx264":
-    patch_libx264_license()
-
   args += CONFIGURATIONS[configuration]
 
-  with open("run_configure.sh", "w") as f:
+  with open("run_configure.sh", "w", newline="\n") as f:
     f.write("#!/bin/bash\n")
     f.write("set -x\n")
     f.write(f"echo Running configuration {configuration}\n")
     f.write(f"./configure {' '.join(args)}\n")
 
-build()
+if __name__ == "__main__":
+  build()
