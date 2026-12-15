@@ -32,7 +32,7 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
             target: x86_64-apple-darwin
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
             target: aarch64-apple-darwin
     steps:
@@ -104,11 +104,9 @@ jobs:
               print(name, getattr(library, f"{name}_version")())
           PY
 
+      # Use the runner's default shell for Cargo. Git Bash shadows MSVC's link.exe.
       - name: Generate Rust bindings
-        shell: bash
-        run: |
-          cargo run --locked -p effempeg-sys-bindgen
-          mv bindings.rs ${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs
+        run: cargo run --locked -p effempeg-sys-bindgen
       - name: Package Windows libraries and headers
         if: runner.os == 'Windows'
         run: |
@@ -127,6 +125,7 @@ jobs:
           import zipfile
           from pathlib import Path
 
+          Path("bindings.rs").rename("${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs")
           with open("SHA256SUMS", "w", newline="\n") as sums:
               for kind, ext in (("bindings", "rs"), ("sharedlibs", "zip"), ("includes", "zip")):
                   path = Path(f"${{ matrix.configuration }}_{kind}_${{ matrix.platform.target }}.{ext}")
@@ -147,13 +146,14 @@ jobs:
           if (-not (Test-Path "$env:WINDIR\System32\mfplat.dll")) {
             Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
           }
-      - name: Test packaged bindings and codecs
-        shell: bash
+      - name: Test packaged bindings
         env:
           EFFEMPEG_ASSET_DIR: ${{ github.workspace }}
-        run: |
-          cargo test --locked -p effempeg-sys --lib --no-default-features --features ${{ matrix.configuration }}
-          cargo test --locked -p effempeg --test native --no-default-features --features ${{ matrix.configuration }} -- --nocapture
+        run: cargo test --locked -p effempeg-sys --lib --no-default-features --features ${{ matrix.configuration }}
+      - name: Test packaged codecs
+        env:
+          EFFEMPEG_ASSET_DIR: ${{ github.workspace }}
+        run: cargo test --locked -p effempeg --test native --no-default-features --features ${{ matrix.configuration }} -- --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.configuration }}-${{ matrix.platform.target }}
