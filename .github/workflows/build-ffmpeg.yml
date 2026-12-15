@@ -4,7 +4,10 @@ on:
     branches: ['**']
     paths:
       - FFmpeg
+      - .gitmodules
+      - ci/**
       - patches/**
+      - vendor/**
       - configure.py
       - Cargo.toml
       - Cargo.lock
@@ -13,28 +16,42 @@ on:
       - effempeg-sys-bindgen/**
       - .github/workflows/build-ffmpeg.yml
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: Publish a prerelease from this branch (requires a version like 6.1.2-rc.1)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest ci.test_release
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+        run: python3 -m ci.plan
+
   build:
+    needs: plan
+    if: needs.plan.outputs.mode != 'reuse'
     name: Build FFmpeg (${{ matrix.configuration }}, ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        configuration: [standard]
-        platform:
-          - runner: windows-2022
-            arch: x86_64
-            target: x86_64-pc-windows-msvc
-          - runner: macos-15-intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-          - runner: macos-26
-            arch: arm64
-            target: aarch64-apple-darwin
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +156,8 @@ jobs:
                               raise ValueError(f"Missing avcodec.h: {path}")
                   print(hashlib.sha256(path.read_bytes()).hexdigest(), path, sep="  ", file=sums)
           PY
-      - name: Ensure Media Foundation is available
+      - &media-foundation
+        name: Ensure Media Foundation is available
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -163,3 +181,88 @@ jobs:
             ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip
             ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip
             ${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs
+
+  package:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          pattern: '*-{darwin,msvc}'
+      - name: Verify the full matrix and combine the manifests
+        id: manifest
+        run: |
+          python3 -m ci.package
+          cd release
+          sha256sum --check SHA256SUMS
+          echo "digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: ${{ needs.plan.outputs.tag }}
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, package]
+    if: >-
+      needs.plan.outputs.mode == 'publish' && github.ref_type == 'branch' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_prerelease))
+    runs-on: ubuntu-24.04
+    concurrency: release-${{ needs.plan.outputs.tag }}
+    permissions:
+      contents: write
+    steps:
+      # Manual previews use the publisher already reviewed on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: release
+      - name: Upload to a draft, verify every digest and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          MANIFEST_DIGEST: ${{ needs.package.outputs.digest }}
+          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+        run: python3 -I ci/publish.py
+
+  verify:
+    name: Test release (${{ matrix.configuration }}, ${{ matrix.platform.target }})
+    needs: [plan, package, publish]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.mode == 'reuse' || needs.publish.result == 'success')
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *media-foundation
+      - name: Verify the published manifest
+        if: needs.publish.result == 'success'
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          MANIFEST_DIGEST: ${{ needs.package.outputs.digest }}
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o SHA256SUMS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+          python -c "import hashlib, os, pathlib; assert hashlib.sha256(pathlib.Path('SHA256SUMS').read_bytes()).hexdigest() == os.environ['MANIFEST_DIGEST']"
+      # Fresh runner, no override. Exercise the same downloader used by consumers.
+      - run: cargo test --locked -p effempeg-sys --lib --no-default-features --features ${{ matrix.configuration }}
+      - run: cargo test --locked -p effempeg --test native --no-default-features --features ${{ matrix.configuration }} -- --nocapture
