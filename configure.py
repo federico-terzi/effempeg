@@ -1,5 +1,7 @@
 import platform
+import subprocess
 import sys
+from pathlib import Path
 
 
 WINDOWS_ARGS = [
@@ -56,15 +58,27 @@ CONFIGURATIONS = {
 }
 
 
+def apply_windows_patches():
+  patch = Path("patches/ffmpeg/0001-mf-balance-shutdown.patch").resolve()
+  git_apply = ["git", "-C", "FFmpeg", "apply"]
+  # A local rebuild can reuse a previously patched submodule.
+  if subprocess.run(git_apply + ["--reverse", "--check", patch], stderr=subprocess.PIPE).returncode == 0:
+    return
+
+  subprocess.run(git_apply + ["--check", "--index", patch], check=True)
+  subprocess.run(git_apply + [patch], check=True)
+
+
 def build():
   if len(sys.argv) != 3:
     raise ValueError("Invalid number of arguments, expected 2: configuration arch")
 
-  arch = sys.argv[2]
+  configuration, arch = sys.argv[1:]
+  if configuration not in CONFIGURATIONS:
+    raise ValueError(f"Invalid configuration: {configuration}")
 
   args = []
 
-  # If windows, prepend windows args
   if platform.system() == "Windows":
     print("Windows detected")
     args += WINDOWS_ARGS
@@ -72,6 +86,7 @@ def build():
       args += WINDOWS_X86_64_ARGS
     else:
       raise ValueError(f"Invalid arch: {arch}")
+    apply_windows_patches()
 
   elif platform.system() == "Darwin":
     print("MacOS detected")
@@ -83,10 +98,6 @@ def build():
     else:
       raise ValueError(f"Invalid arch: {arch}")
 
-  configuration = sys.argv[1]
-  if configuration not in CONFIGURATIONS:
-    raise ValueError(f"Invalid configuration: {configuration}")
-
   args += CONFIGURATIONS[configuration]
 
   with open("run_configure.sh", "w", newline="\n") as f:
@@ -95,4 +106,5 @@ def build():
     f.write(f"echo Running configuration {configuration}\n")
     f.write(f"./configure {' '.join(args)}\n")
 
-build()
+if __name__ == "__main__":
+  build()

@@ -8,7 +8,7 @@ on:
       - configure.py
       - Cargo.toml
       - Cargo.lock
-      - effempeg/Cargo.toml
+      - effempeg/**
       - effempeg-sys/**
       - effempeg-sys-bindgen/**
       - .github/workflows/build-ffmpeg.yml
@@ -119,11 +119,47 @@ jobs:
         run: |
           zip -qr ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip FFmpeg/SHARED_LIBS
           zip -qr ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip FFmpeg/INCLUDES
+      - name: Verify archives and record checksums
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import zipfile
+          from pathlib import Path
+
+          with open("SHA256SUMS", "w", newline="\n") as sums:
+              for kind, ext in (("bindings", "rs"), ("sharedlibs", "zip"), ("includes", "zip")):
+                  path = Path(f"${{ matrix.configuration }}_{kind}_${{ matrix.platform.target }}.{ext}")
+                  if ext == "zip":
+                      with zipfile.ZipFile(path) as archive:
+                          if not archive.namelist() or archive.testzip() is not None:
+                              raise ValueError(f"Bad archive: {path}")
+                          if kind == "includes" and not any(
+                              name.endswith("/libavcodec/avcodec.h") for name in archive.namelist()
+                          ):
+                              raise ValueError(f"Missing avcodec.h: {path}")
+                  print(hashlib.sha256(path.read_bytes()).hexdigest(), path, sep="  ", file=sums)
+          PY
+      - name: Ensure Media Foundation is available
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (-not (Test-Path "$env:WINDIR\System32\mfplat.dll")) {
+            Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+          }
+      - name: Test packaged bindings and codecs
+        shell: bash
+        env:
+          EFFEMPEG_ASSET_DIR: ${{ github.workspace }}
+        run: |
+          cargo test --locked -p effempeg-sys --lib --no-default-features --features ${{ matrix.configuration }}
+          cargo test --locked -p effempeg --test native --no-default-features --features ${{ matrix.configuration }} -- --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.configuration }}-${{ matrix.platform.target }}
           if-no-files-found: error
           path: |
+            SHA256SUMS
             ${{ matrix.configuration }}_sharedlibs_${{ matrix.platform.target }}.zip
             ${{ matrix.configuration }}_includes_${{ matrix.platform.target }}.zip
             ${{ matrix.configuration }}_bindings_${{ matrix.platform.target }}.rs
