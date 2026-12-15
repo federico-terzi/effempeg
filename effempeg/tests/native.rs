@@ -1,5 +1,14 @@
 use effempeg::{decoder, encoder, format::Pixel, frame, Error, Packet, Result};
 
+// Keep existing logging callbacks source-compatible with each platform's bindings.
+#[cfg(target_os = "macos")]
+type LogArgs = *mut effempeg::ffi::__va_list_tag;
+#[cfg(windows)]
+type LogArgs = effempeg::ffi::va_list;
+
+const _: unsafe extern "C" fn(*mut libc::c_void, libc::c_int, *const libc::c_char, LogArgs) =
+    effempeg::ffi::av_log_default_callback;
+
 fn video_encoder(name: &str, format: Pixel) -> Result<encoder::video::Video> {
     let codec = encoder::find_by_name(name).ok_or(Error::EncoderNotFound)?;
     let mut video = encoder::Encoder::new(codec)?.video()?;
@@ -82,9 +91,33 @@ fn failed_mf_opens_preserve_callers_com_apartment() -> Result<()> {
     }
     unsafe { CoUninitialize() };
 
-    // Exercise successful startup, encoding, draining, and shutdown on the same thread.
+    // Try hardware first as a real caller would. On a headless runner this
+    // exercises the failed transform lookup *after* successful MFStartup.
+    const MTA: u32 = 0;
+    unsafe { assert_eq!(CoInitializeEx(null_mut(), MTA), 0) };
+    assert!(encoder::find_by_name("hevc_mf").is_some());
     for _ in 0..2 {
+        let mut options = effempeg::Dictionary::new();
+        options.set("hw_encoding", "1");
+        match video_encoder("h264_mf", Pixel::NV12)?.open_with(options) {
+            Ok(encoder) => drop(encoder),
+            Err(Error::Io(e)) if e.raw_os_error() == Some(libc::ENOSYS) => {
+                eprintln!("No hardware transform available, retrying in software");
+            }
+            Err(other) => return Err(other),
+        }
+        unsafe {
+            assert_eq!(CoInitializeEx(null_mut(), MTA), 1);
+            CoUninitialize();
+        }
         encode_frame("h264_mf", Pixel::NV12)?;
+    }
+    unsafe { CoUninitialize() };
+
+    // A leaked MTA reference would prevent switching back to STA.
+    unsafe {
+        assert_eq!(CoInitializeEx(null_mut(), STA), 0);
+        CoUninitialize();
     }
     Ok(())
 }
